@@ -349,7 +349,7 @@ A real warning from the Nigerian Meteorological Agency, as alertmux returns it:
   "source_severity": "3",
   "source_urgency": "3",
   "source_certainty": "4",
-  "sent": "2026-08-17T06:50:16Z",
+  "sent": "2026-08-17T14:50:16Z",
   "onset": null,
   "expires": null,
   "geometry": null,

@@ -331,6 +331,7 @@ view had none of (`headline`, `description`, `instruction`, `onset`,
 `expires`, `geometry`), except severity/urgency/certainty: there, the CAP
 file's named value wins outright over the list view's mapped one whenever
 both are present, since the CAP file is the authority's own signed record.
+The CAP file's `sent` wins for the same reason (D28).
 None of this runs from `fetch()`/`parse()` — it is only reachable through
 `SwicAdapter.fetch_detail()` and the `/alerts/{alert_id}/detail` route,
 because fetching one CAP file per alert on every list poll would be ~2,200

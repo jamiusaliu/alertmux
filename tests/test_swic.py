@@ -76,7 +76,7 @@ def test_parse_maps_event_and_area_verbatim():
 
 def test_parse_reads_sent_as_utc():
     alert = SwicAdapter().parse(FIXTURE, NOW)[0]
-    assert alert.sent == datetime(2026, 8, 17, 6, 50, 16, tzinfo=timezone.utc)
+    assert alert.sent == datetime(2026, 8, 17, 14, 50, 16, tzinfo=timezone.utc)
 
 
 def test_verified_codes_map_to_cap_names():
@@ -819,3 +819,246 @@ def test_fetch_detail_malformed_xml_raises_clear_error():
     )
     with pytest.raises(CapDetailError):
         SwicAdapter().fetch_detail(capurl)
+
+
+# ---------------------------------------------------------------------------
+# `sent` comes from the capurl, not from the list view (DECISIONS.md D28)
+# ---------------------------------------------------------------------------
+
+_TIMED = "ng-nimet-en/2026/08/17/14/50/16-e28162fa92b40b8a59c979ba00b562e9.xml"
+_INDIA = "in-ndma-xx/2026/08/18/16/51/58-e28162fa92b40b8a59c979ba00b562e9.xml"
+
+
+def _one(capurl, **props):
+    alerts = SwicAdapter().parse(_collection(_feature("f1", capurl, **props)), NOW)
+    assert alerts.invalid_count == 0, alerts.invalid_samples
+    return alerts[0]
+
+
+@pytest.mark.parametrize(
+    "listed",
+    [
+        "2026-08-17T06:50:16Z",  # the feed as it is: 8 hours early
+        "2026-08-17T14:50:16Z",  # the feed once WMO corrects it
+        "2026-08-17T14:50:16",  # no offset
+        "not a time",
+        "",
+        None,
+    ],
+)
+def test_sent_is_the_path_time_whatever_the_list_view_says(listed):
+    """A fixed 8 hour correction would pass the first case and break the
+    second. A bad list value must not cost the alert either."""
+    alert = _one(_TIMED, sent=listed)
+    assert alert.sent == datetime(2026, 8, 17, 14, 50, 16, tzinfo=timezone.utc)
+    assert "sent" not in alert.unavailable_fields + alert.unmapped_fields
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [
+        "2026/02/30/14/50/16-a.xml",  # impossible date
+        "2026/02/29/14/50/16-a.xml",  # not a leap year
+        "2100/02/29/14/50/16-a.xml",  # century, not a leap year
+        "2026/13/01/14/50/16-a.xml",
+        "2026/00/10/14/50/16-a.xml",
+        "2026/08/00/14/50/16-a.xml",
+        "0000/08/17/14/50/16-a.xml",
+        "2026/08/17/24/00/00-a.xml",  # 24:00
+        "2026/08/17/14/60/16-a.xml",
+        "2026/12/31/23/59/60-a.xml",  # leap second
+        "26/08/17/14/50/16-a.xml",  # short and long digit runs
+        "20260/08/17/14/50/16-a.xml",
+        "2026/8/17/14/50/16-a.xml",
+        "2026/08/017/14/50/16-a.xml",
+        "2026/08/17/14/50/1-a.xml",
+        "2026/08/17/14/50/160-a.xml",
+        "20260817145016-a.xml",
+        "2026/08/17/a.xml",  # missing pieces
+        "2026/08/17/14/50-a.xml",
+        "2026/08/17/14/50/16",
+        "2026/08/17/14/50/16.xml",
+        "a.xml",
+        "2025/01/01/00/00/00/2026/08/17/14/50/16-a.xml",  # two dates
+        "2025/01/01/00/00/00-a/2026/08/17/14/50/16-a.xml",
+        "x/2026/08/17/14/50/16-a.xml",  # date in the wrong place
+        "\u0662\u0660\u0662\u0666/08/17/14/50/16-a.xml",  # Arabic-Indic digits
+        "2026/08/17/14/50/\uff11\uff16-a.xml",  # full-width digits
+        "2026/08/17/14/50/\u00b9\u2076-a.xml",  # superscript digits
+        "2026/ 8/17/14/50/16-a.xml",
+        "2026/+8/17/14/50/16-a.xml",
+        "2026/08/17/14/50/-1-a.xml",
+    ],
+)
+def test_unreadable_path_time_withholds_sent_but_keeps_the_alert(tail):
+    """The list view's value is known to be wrong, so it is refused rather
+    than used as a fallback: unmapped, because something was supplied."""
+    alert = _one(f"ng-nimet-en/{tail}")
+    assert alert.sent is None
+    assert "sent" in alert.unmapped_fields
+    assert "sent" not in alert.unavailable_fields
+
+
+def test_sent_is_unavailable_when_nothing_was_supplied_at_all():
+    alert = _one("ng-nimet-en/a.xml", sent=None)
+    assert alert.sent is None
+    assert "sent" in alert.unavailable_fields
+    assert "sent" not in alert.unmapped_fields
+
+
+def test_path_time_round_trips_for_every_day_of_a_leap_cycle():
+    from datetime import timedelta
+
+    start = datetime(2024, 1, 1, tzinfo=timezone.utc)
+    # A step just over a day also walks through the hours, minutes and seconds.
+    moments = [start + timedelta(days=i, seconds=i * 61) for i in range(1461)]
+    features = [
+        _feature(f"f{i}", f"ng-nimet-en/{m:%Y/%m/%d/%H/%M/%S}-a.xml")
+        for i, m in enumerate(moments)
+    ]
+    alerts = SwicAdapter().parse(_collection(*features), NOW)
+    assert [a.sent for a in alerts] == moments
+    assert any((m.month, m.day) == (2, 29) for m in moments)
+
+
+@pytest.mark.parametrize(
+    "authority",
+    ["in-ndma-xx", "ir-irimo-fa", "af-amd-en", "lk-dmc-en", "mm-dmh-en",
+     "np-dhm-en", "nz-metservice-en", "pf-meteo-fr", "cc-other-en",
+     "au-other-en", "ca-other-en"],
+)
+def test_half_hour_offset_authorities_have_sent_withheld(authority):
+    """WMO drops the half hour when it writes the path, so the path is 30
+    minutes late: Iran, measured live 23 Dec 2026."""
+    alert = _one(f"{authority}/2026/08/18/16/51/58-a.xml")
+    assert alert.sent is None
+    assert "sent" in alert.unmapped_fields
+    assert "sent" not in alert.unavailable_fields
+
+
+@pytest.mark.parametrize(
+    "authority", ["au-bom-en", "ca-msc-xx", "fr-meteofrance-xx", "us-noaa-nws-en"]
+)
+def test_authorities_checked_against_their_own_file_keep_the_path_time(authority):
+    alert = _one(f"{authority}/2026/08/18/16/51/58-a.xml")
+    assert alert.sent == datetime(2026, 8, 18, 16, 51, 58, tzinfo=timezone.utc)
+
+
+def test_cap_file_fills_a_withheld_sent():
+    from alertmux.adapters.swic import enrich_with_detail, parse_cap_detail
+
+    enriched = enrich_with_detail(_one(_INDIA), parse_cap_detail(CAP_DETAIL_FIXTURE))
+    # 21:51:58+05:30. The path's 16:51:58 is 30 minutes late.
+    assert enriched.sent == datetime(2026, 8, 18, 16, 21, 58, tzinfo=timezone.utc)
+    assert "sent" not in enriched.unmapped_fields + enriched.unavailable_fields
+
+
+def test_cap_file_sent_wins_over_the_path_time():
+    from alertmux.adapters.swic import enrich_with_detail, parse_cap_detail
+
+    alert = _one(_TIMED)
+    enriched = enrich_with_detail(alert, parse_cap_detail(CAP_DETAIL_FIXTURE))
+    assert enriched.sent == datetime(2026, 8, 18, 16, 21, 58, tzinfo=timezone.utc)
+    assert alert.sent == datetime(2026, 8, 17, 14, 50, 16, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("sent", [None, b"", b"2026-08-18T21:51:58", b"yesterday"])
+def test_unusable_cap_sent_keeps_the_path_time_and_the_rest_of_the_detail(sent):
+    from alertmux.adapters.swic import enrich_with_detail, parse_cap_detail
+
+    element = b"<cap:sent>2026-08-18T21:51:58+05:30</cap:sent>"
+    assert element in CAP_DETAIL_FIXTURE
+    replacement = b"" if sent is None else b"<cap:sent>" + sent + b"</cap:sent>"
+    detail = parse_cap_detail(CAP_DETAIL_FIXTURE.replace(element, replacement))
+    enriched = enrich_with_detail(_one(_TIMED), detail)
+    assert enriched.sent == datetime(2026, 8, 17, 14, 50, 16, tzinfo=timezone.utc)
+    assert enriched.expires == datetime(2026, 8, 18, 19, 30, tzinfo=timezone.utc)
+
+    withheld = enrich_with_detail(_one(_INDIA), detail)
+    assert withheld.sent is None
+    assert "sent" in withheld.unmapped_fields
+
+
+class _Fixed:
+    """An adapter that returns alerts already parsed."""
+
+    URL = "https://example.test/feed"
+    STRUCTURAL_GAPS = ()
+
+    def __init__(self, source_id, alerts):
+        self.source_id = source_id
+        self._alerts = alerts
+
+    def fetch(self):
+        from alertmux.adapters.base import FetchResult
+
+        return FetchResult(
+            source_id=self.source_id, ok=True, alerts=self._alerts,
+            retrieved_at=NOW, latency_ms=1,
+        )
+
+
+def test_withheld_sent_does_not_drop_the_alert_from_the_api():
+    from fastapi.testclient import TestClient
+
+    from alertmux.api import app, clear_cache, get_adapters
+
+    withheld, timed = _one(_INDIA), _one(_TIMED)
+    app.dependency_overrides[get_adapters] = lambda: [
+        _Fixed("wmo-swic", [withheld, timed])
+    ]
+    clear_cache()
+    try:
+        client = TestClient(app)
+        body = client.get("/alerts").json()
+        assert [a["id"] for a in body["alerts"]] == [withheld.id, timed.id]
+        assert body["alerts"][0]["sent"] is None
+        assert body["partial"] is False
+        filtered = client.get("/alerts", params={"authority": "in-ndma"}).json()
+        assert [a["id"] for a in filtered["alerts"]] == [withheld.id]
+    finally:
+        app.dependency_overrides.clear()
+        clear_cache()
+
+
+def test_withheld_sent_does_not_drop_the_alert_from_the_dashboard():
+    from fastapi.testclient import TestClient
+
+    from alertmux.dashboard.app import app, clear_state, get_adapters, get_collector
+    from alertmux.dashboard.collector import DashboardCollector
+
+    withheld, timed = _one(_INDIA), _one(_TIMED)
+    app.dependency_overrides[get_adapters] = lambda: [
+        _Fixed("wmo-swic", [withheld, timed])
+    ]
+    app.dependency_overrides[get_collector] = lambda: DashboardCollector()
+    clear_state()
+    try:
+        body = TestClient(app).get("/api/alerts").json()
+        assert [(a["id"], a["sent"]) for a in body["alerts"]] == [
+            (withheld.id, None),
+            (timed.id, "2026-08-17T14:50:16+00:00"),
+        ]
+    finally:
+        app.dependency_overrides.clear()
+        clear_state()
+
+
+def test_withheld_sent_does_not_stop_duplicate_grouping_or_notification():
+    from alertmux.dedupe import summarise_duplicates
+    from alertmux.notify.runner import filter_expired
+
+    withheld = _one(_INDIA)
+    other = withheld.model_copy(
+        update={
+            "id": "other:1",
+            "sent": NOW,
+            "provenance": withheld.provenance.model_copy(
+                update={"source_id": "other"}
+            ),
+        }
+    )
+    groups, ambiguous = summarise_duplicates([withheld, other])
+    assert [g.alert_ids for g in groups] == [sorted([withheld.id, other.id])]
+    assert ambiguous == 0
+    assert filter_expired([withheld], now=NOW) == [withheld]
