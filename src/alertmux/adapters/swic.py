@@ -35,6 +35,10 @@ Identity: the GeoServer synthetic feature `id` embeds a REQUEST
 timestamp, so it changes on every fetch and cannot be a stable alert id.
 The alert id is derived from `capurl`, which is the identity of the CAP
 file itself and is stable across fetches.
+
+Time: the list view's `sent` is not used. It runs 8 hours behind the
+authority's own CAP file. `sent` is read from `capurl` instead, except
+where that is known or likely to be wrong too. See DECISIONS.md D28.
 """
 
 from __future__ import annotations
@@ -44,6 +48,7 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 import httpx
 from pydantic import BaseModel
@@ -62,6 +67,60 @@ URGENCY = {2: "Future", 3: "Expected", 4: "Immediate"}
 CERTAINTY = {2: "Possible", 3: "Likely", 4: "Observed"}
 
 
+# <feed>/YYYY/MM/DD/HH/MM/SS-<hash>.xml, directly after the feed name.
+# [0-9] rather than \d, which also matches non-ASCII digits.
+_PATH_TIME_RE = re.compile(
+    r"[^/]+/([0-9]{4})/([0-9]{2})/([0-9]{2})/([0-9]{2})/([0-9]{2})/([0-9]{2})-[^/]+"
+)
+
+
+class PathTimeRisk(NamedTuple):
+    """Why a country's capurl times are not trusted, and which of its
+    authorities are cleared because their own CAP files were checked."""
+
+    offsets: str
+    evidence: str
+    cleared: frozenset[str] = frozenset()
+
+
+# WMO appears to drop the half hour of a UTC offset when it writes a
+# capurl: Iran's paths are 30 minutes late. Every country with a half hour or
+# 45 minute offset is listed, keyed by the capurl's country prefix. Remove
+# or clear an entry only after comparing the authority's path time with
+# <sent> in its own CAP file (DECISIONS.md D28).
+PATH_TIME_RISKS: dict[str, PathTimeRisk] = {
+    "af": PathTimeRisk("+04:30", "not checked"),
+    "au": PathTimeRisk(
+        "+08:45, +09:30, +10:30",
+        "au-bom writes <sent> in UTC; 5 files right, 23 Dec 2026, one of "
+        "them for South Australia",
+        frozenset({"au-bom"}),
+    ),
+    "ca": PathTimeRisk(
+        "-03:30, -02:30",
+        "ca-msc writes <sent> in UTC; 3 files right, 23 Dec 2026, one of "
+        "them for Newfoundland",
+        frozenset({"ca-msc"}),
+    ),
+    "cc": PathTimeRisk("+06:30", "not checked"),
+    "fr": PathTimeRisk(
+        "-09:30 (Marquesas)",
+        "fr-meteofrance writes <sent> at +01:00; 2 files right, 23 Dec 2026, "
+        "both for mainland France",
+        frozenset({"fr-meteofrance"}),
+    ),
+    "in": PathTimeRisk(
+        "+05:30", "saved example from 18 Aug 2026 looks 30 minutes late"
+    ),
+    "ir": PathTimeRisk("+03:30", "2 of 2 files 30 minutes late, 23 Dec 2026"),
+    "lk": PathTimeRisk("+05:30", "not checked"),
+    "mm": PathTimeRisk("+06:30", "not checked"),
+    "np": PathTimeRisk("+05:45", "not checked"),
+    "nz": PathTimeRisk("+12:45, +13:45 (Chatham Islands)", "not checked"),
+    "pf": PathTimeRisk("-09:30 (Marquesas)", "not checked"),
+}
+
+
 def _authority_from_capurl(capurl: str | None) -> str:
     """capurl looks like 'ng-nimet-en/2026/08/17/...xml'.
 
@@ -76,6 +135,22 @@ def _authority_from_capurl(capurl: str | None) -> str:
             f"SWIC capurl {capurl!r} does not carry a parseable authority prefix"
         )
     return match.group(1)
+
+
+def _time_from_capurl(capurl: str) -> datetime | None:
+    """The UTC time in a capurl, or None if it holds no full, valid one."""
+    match = _PATH_TIME_RE.fullmatch(capurl)
+    if match is None:
+        return None
+    try:
+        return datetime(*map(int, match.groups()), tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _path_time_is_trusted(authority: str) -> bool:
+    risk = PATH_TIME_RISKS.get(authority[:2])
+    return risk is None or authority in risk.cleared
 
 
 def _iso_utc(value: str | None, field: str = "timestamp") -> datetime | None:
@@ -139,6 +214,7 @@ class CapDetail(BaseModel):
     identifier: str | None = None
     sender: str | None = None
     language: str | None = None
+    sent: datetime | None = None
     headline: str | None = None
     description: str | None = None
     instruction: str | None = None
@@ -158,6 +234,19 @@ def _cap_text(elem: ET.Element, path: str) -> str | None:
         return None
     text = child.text.strip()
     return text or None
+
+
+def _cap_sent(root: ET.Element) -> datetime | None:
+    """The authority's own <sent>, or None if it is missing or unusable.
+
+    Unlike onset and expires, a bad value here does not raise: `sent`
+    usually has a good value from the capurl already, and failing would
+    cost the caller the expiry and instructions in the same file.
+    """
+    try:
+        return _iso_utc(_cap_text(root, "cap:sent"), "sent")
+    except ValueError:
+        return None
 
 
 def _cap_polygon_to_geojson(text: str) -> dict | None:
@@ -229,6 +318,7 @@ def parse_cap_detail(payload: bytes | str) -> CapDetail:
         identifier=_cap_text(root, "cap:identifier"),
         sender=_cap_text(root, "cap:sender"),
         language=_cap_text(info, "cap:language"),
+        sent=_cap_sent(root),
         headline=_cap_text(info, "cap:headline"),
         description=_cap_text(info, "cap:description"),
         instruction=_cap_text(info, "cap:instruction"),
@@ -308,7 +398,9 @@ def enrich_with_detail(alert: NormalisedAlert, detail: CapDetail) -> NormalisedA
     states a named severity/urgency/certainty, that value wins over the
     list view's integer-code mapping -- the integer itself is untouched
     in `source_severity`/`source_urgency`/`source_certainty` either way
-    (see DECISIONS.md). Every other CAP field fills a gap the list view
+    (see DECISIONS.md). The CAP file's `sent` wins for the same reason:
+    the list view's is a time read from a path, or withheld (D28). Every
+    other CAP field fills a gap the list view
     structurally could not supply (`headline`, `description`,
     `instruction`, `onset`, `expires`, and `geometry` when the list view
     had none); nothing the list view already stated is overwritten with
@@ -341,6 +433,7 @@ def enrich_with_detail(alert: NormalisedAlert, detail: CapDetail) -> NormalisedA
             "severity": detail.severity or alert.severity,
             "urgency": detail.urgency or alert.urgency,
             "certainty": detail.certainty or alert.certainty,
+            "sent": detail.sent or alert.sent,
         }
     )
     still_none = {
@@ -451,6 +544,9 @@ class SwicAdapter:
                         "the synthetic GeoServer fid is not a stable identity"
                     )
 
+                authority = _authority_from_capurl(capurl)
+                path_time = _time_from_capurl(capurl)
+
                 def _code(key: str) -> str | None:
                     value = props.get(key)
                     return str(value) if value is not None else None
@@ -487,7 +583,8 @@ class SwicAdapter:
                     "source_severity": _code("s"),
                     "source_urgency": _code("u"),
                     "source_certainty": _code("c"),
-                    "sent": _iso_utc(props.get("sent"), "sent"),
+                    # Never props["sent"], which is wrong (D28).
+                    "sent": path_time if _path_time_is_trusted(authority) else None,
                     # onset/expires live in the CAP file, not this list view.
                     "onset": None,
                     "expires": None,
@@ -506,6 +603,9 @@ class SwicAdapter:
                     )
                     if fields[name] is None and props.get(key) is not None
                 )
+                # Likewise a time that was supplied but is not trusted.
+                if fields["sent"] is None and (path_time or props.get("sent")):
+                    unmapped = sorted([*unmapped, "sent"])
 
                 # Unioned with every optional field that came back None, so
                 # the list is exhaustive by construction rather than by
@@ -521,7 +621,7 @@ class SwicAdapter:
                         id=f"{self.source_id}:{capurl}",
                         event=event,
                         provenance=Provenance(
-                            authority=_authority_from_capurl(capurl),
+                            authority=authority,
                             source_id=self.source_id,
                             source_url=self.URL,
                             retrieved_at=retrieved_at,

@@ -77,6 +77,11 @@ capurl, sent, event, s, u, c, mem, areadesc, rlink
 
 - `capurl` — path to the authority's original CAP file. **Content-addressed and
   stable**, which is why alert ids derive from it.
+- `sent`: **8 hours early; not used.** On 23 Dec 2026 all 3,330 records were
+  exactly 8 hours behind the time in their own `capurl`, and the `capurl` time matched
+  `<sent>` in the original CAP file. The adapter reads the time from `capurl`. That is
+  30 minutes late for authorities on a half hour offset, so theirs is withheld until
+  the CAP file is fetched. See DECISIONS.md D28.
 - `rlink` — **a path to a RELATED CAP file, not a description.** Non-empty in 554 of
   2,133 alerts observed. Mapping it to a description surfaces a filename as alert
   text; do not use it.

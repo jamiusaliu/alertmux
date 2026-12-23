@@ -1127,6 +1127,41 @@ the existing test suite -- both use only recognised keys, so nothing
 that worked before this change stops working; only configs that were
 already silently wrong now say so.
 
+## D28 - SWIC `sent` comes from `capurl`, and is withheld where that is unsafe
+
+**Decision.** `adapters/swic.py` ignores the list view's `sent` and reads the time
+from `capurl` (`<feed>/YYYY/MM/DD/HH/MM/SS-<hash>.xml`). For authorities in
+`PATH_TIME_RISKS` it leaves `sent` as `None`. When a CAP file is fetched for an
+alert, its own `<sent>` wins (extends D16).
+
+**Why.** Measured 23 Dec 2026: the list view's `sent` was exactly 8 hours before the
+`capurl` time on all 3,330 records. Original CAP files from 33 feeds were compared
+with both. The `capurl` time was right for 32 feeds, and also matched NOAA's own feed
+on 620 of 621 paired alerts. The one difference was a newer NOAA update that WMO
+did not list yet.
+
+**Why not add 8 hours.** That breaks the day WMO corrects its feed. The `capurl` time
+is right before and after.
+
+**Why some authorities are withheld.** Both of Iran's files had a `capurl` time 30
+minutes late: `12:13:40+03:30` is 08:43:40Z, and the path says 09:13:40. WMO appears to
+drop the half hour of the offset. So every country with a half hour or 45 minute
+offset is in the table, with its evidence. An authority is cleared only after its own
+file was checked.
+
+**How a refused time is marked.** `sent` goes in `unmapped_fields` (D18) when a time
+was supplied but not trusted: a withheld authority, or a `capurl` with no full, valid
+time. The list view's value is never the fallback. If no time was supplied at all,
+`sent` goes in `unavailable_fields`. The alert itself is always kept.
+
+**Cost of being wrong.** An authority wrongly in the table loses `sent` on the list
+view, and the detail route still supplies it. One wrongly left out would have a `sent`
+up to 45 minutes off.
+
+**What would justify changing it.** For one authority: its `capurl` time compared with
+`<sent>` in its own CAP file, ideally for an area on the half hour offset. For the
+whole table: evidence that WMO writes half hour offsets correctly.
+
 ## Things we got wrong, kept here on purpose
 
 Recorded because the failure *modes* recur, and because a project that only documents
