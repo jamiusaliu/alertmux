@@ -258,10 +258,11 @@ source's own ids are authoritative about its own event distinctness, so
 two records from one source sharing a key (98 separate GDACS wildfires all
 keyed `wildfire|angola`, since `gdacs:country` is country-level — see
 DATA-SOURCES.md) mean the key is too coarse for that source, not that the
-records are duplicates. Such a candidate group is discarded entirely, and
-counted in `ambiguous_duplicate_groups` rather than silently dropped
-(principle 4). See DECISIONS.md D13's 18 Aug 2026 addendum for the
-measurement that forced this rule.
+records are duplicates. Such a candidate group is split by exact `sent`, and
+the same rule is applied to each time. If any record is left unpaired, the
+group is counted in `ambiguous_duplicate_groups` rather than silently dropped
+(principle 4). See DECISIONS.md D13's addenda for the measurements behind
+this rule.
 
 ## sources.py — coverage, not health
 

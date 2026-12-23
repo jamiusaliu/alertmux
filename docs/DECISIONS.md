@@ -415,6 +415,42 @@ discarding real cross-source duplicates in bulk (not the rare
 coincidence) would be the bar — the same evidence standard as the rest
 of this entry.
 
+**Addendum, 23 Dec 2026: a key that one source repeats is split by exact
+`sent`.** The rule above discarded real duplicates in bulk. NOAA often has
+two warnings in force with the same event and area, such as two Flash Flood
+Warnings for the same counties 20 minutes apart. WMO lists both as well, so
+the whole group was discarded and neither pair was reported. Measured live on
+23 Dec 2026, this hit 79 groups shared by WMO and NOAA.
+
+**The rule now.** A group holds at most one record per source, all with the
+same event and area. If any source has more than one record for that event and
+area, the group's records must also share the same exact `sent`, and none of
+its sources may have another record there with that `sent` or with none.
+
+- Groups that paired before are unchanged, including the few whose times
+  differ. The time only decides when a source repeats the key.
+- A record with no `sent` is never paired this way. Its source is ruled out
+  for that event and area too, because the missing time could be any of them.
+- The same time is not enough by itself. NOAA's times are whole minutes, and
+  it issues different warnings for one area in the same minute: two Freeze
+  Warnings for two different nights, for example. Those stay unpaired.
+- Separate wildfires in one country still never pair with each other, because
+  they come from one source.
+
+**Evidence.** On 4,669 live alerts, 84 more groups were reported and all 629
+existing ones were unchanged. For all 84, the `identifier` in WMO's original
+CAP file was exactly the NOAA record's own id. This depends on D28: before
+it, WMO's times were 8 hours early and none would have matched.
+
+**What changes in the response.** The `key` of a group paired this way ends in
+its time (`event|area|2026-12-23T16:19:00Z`), so two groups never share a key.
+Other keys keep their form. `ambiguous_duplicate_groups` now counts the
+event and area combinations that still have an unpaired record.
+
+**Cost of being wrong.** Two different warnings could be paired if both had the
+same event, area and minute, and each source listed only the one the other
+lacked. None of the 84 was such a case.
+
 ## D14 — `mcp` is an optional dependency, and its disclaimer/partiality flags matter more than over HTTP
 
 **Decision.** `mcp` lives in `[project.optional-dependencies]` under the

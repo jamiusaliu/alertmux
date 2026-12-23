@@ -61,12 +61,12 @@ class AlertsResponse(BaseModel):
     # direct NWS fetch). Never changes `alerts` -- see dedupe.py and
     # DECISIONS.md D13.
     duplicate_groups: list[DuplicateGroup] = Field(default_factory=list)
-    # Candidate groups found by (event, area_description) but rejected
-    # because one source contributed two or more of the records --
-    # meaning the source's own ids disagree with the key about whether
-    # the records are distinct events, so no confident pairing could be
-    # made. Not silently dropped (principle 4): this count is the only
-    # trace of them in the response. See dedupe.py's summarise_duplicates
+    # Candidate groups found by (event, area_description) where one source
+    # contributed two or more of the records -- meaning the source's own
+    # ids disagree with the key about whether the records are distinct
+    # events -- and at least one record could not be paired by its exact
+    # `sent` either. Not silently dropped (principle 4): this count is the
+    # only trace of them in the response. See dedupe.py's summarise_duplicates
     # and DECISIONS.md D13.
     ambiguous_duplicate_groups: int = 0
 

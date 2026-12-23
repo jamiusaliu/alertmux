@@ -228,7 +228,7 @@ def build_server() -> MCPServer:
             "(exact match on event + area, never fuzzy). Reports only: "
             "never merges or removes anything `list_alerts` returns. "
             "`ambiguous_duplicate_groups` counts candidate groups that "
-            "were found but discarded because one source's own ids "
+            "still have an unpaired record because one source's own ids "
             "disagreed with the grouping -- a hint that duplicates may "
             "exist without a confident pairing, not a number to ignore."
         )

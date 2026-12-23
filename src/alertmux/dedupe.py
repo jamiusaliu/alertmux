@@ -14,12 +14,14 @@ A candidate group is only reported when every member comes from a
 *different* `provenance.source_id` — a source's own ids are authoritative
 about its own event distinctness, so two records from the same source
 sharing a key mean the key is too coarse, not that the records are
-duplicates. See `summarise_duplicates` and DECISIONS.md D13's addendum.
+duplicates. Such a key is split by exact `sent`, and the same rule is applied
+to each time. See `summarise_duplicates` and DECISIONS.md D13's addenda.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
+from datetime import datetime, timezone
 
 from pydantic import BaseModel
 
@@ -116,11 +118,46 @@ def _bucket_by_key(
     return buckets
 
 
+def _one_per_source(members: list[NormalisedAlert]) -> bool:
+    return len({m.provenance.source_id for m in members}) == len(members)
+
+
+def _pairs_by_sent(
+    key: str, members: list[NormalisedAlert]
+) -> dict[str, list[NormalisedAlert]]:
+    """Split a key that some source uses more than once by exact `sent`, and
+    keep each time that has 2+ records, all from different sources.
+
+    A record with no `sent` is never paired here, and nor is any other
+    record from its source: the missing time could equal any of these, so
+    that source cannot be shown to have only one record for that time.
+    """
+    undated = {m.provenance.source_id for m in members if m.sent is None}
+    by_sent: dict[datetime, list[NormalisedAlert]] = defaultdict(list)
+    for member in members:
+        if member.sent is not None:
+            by_sent[member.sent].append(member)
+
+    pairs = {}
+    for sent, same_time in by_sent.items():
+        sources = {m.provenance.source_id for m in same_time}
+        if len(same_time) > 1 and _one_per_source(same_time) and not sources & undated:
+            stamp = sent.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+            pairs[f"{key}|{stamp}"] = same_time
+    return dict(sorted(pairs.items()))
+
+
 def summarise_duplicates(
     alerts: list[NormalisedAlert],
 ) -> tuple[list[DuplicateGroup], int]:
     """Group candidates that share an `event_key`, then apply the
     single-record-per-source rule.
+
+    The rule: a group holds at most one record per source, all with the
+    same event and area; and if any source has more than one record for
+    that event and area, the group's records also share the same exact
+    `sent`, and none of its sources has another record there with that
+    `sent` or with none.
 
     A source's own ids are authoritative about its own event distinctness
     (DECISIONS.md D13 addendum). If GDACS assigns two records different
@@ -135,14 +172,15 @@ def summarise_duplicates(
     records to a candidate group, the key was too coarse for that
     source (the textbook case: GDACS's `area_description` is
     country-level, so 98 distinct Angola wildfires, each with its own
-    `gdacs:eventid`, all keyed to `wildfire|angola`) and the *entire*
-    group is discarded rather than reported as a false-positive pair.
+    `gdacs:eventid`, all keyed to `wildfire|angola`) and only records
+    that also agree on `sent` are paired (see `_pairs_by_sent`). Such a
+    group's `key` ends in that time, so keys stay unique.
 
-    Discarding is not the same as silently dropping (principle 4): the
-    second element of the returned tuple counts how many candidate
-    groups were rejected this way, so an operator can see that N
-    potential duplicates were found but could not be confidently
-    paired across sources.
+    Leaving a record unpaired is not the same as silently dropping it
+    (principle 4): the second element of the returned tuple counts the
+    candidate groups that still have an unpaired record, so an operator
+    can see that N potential duplicates were found but could not be
+    confidently paired across sources.
 
     Never merges or drops anything from the caller's alert list — the
     accepted groups are purely a report. Grouping requires exact
@@ -158,33 +196,34 @@ def summarise_duplicates(
         if len(members) < 2:
             continue
 
-        source_ids = [m.provenance.source_id for m in members]
-        if len(set(source_ids)) != len(source_ids):
+        accepted = {key: members}
+        if not _one_per_source(members):
             # At least one source contributed >1 record under this key,
             # so the source's own ids disagree with our key about
-            # distinctness. That source's ids win: the whole candidate
-            # group is too coarse to trust, and is discarded rather
-            # than reported as a possibly-wrong pairing.
-            ambiguous += 1
-            continue
+            # distinctness. That source's ids win: the key alone is too
+            # coarse to trust, and only an exact `sent` can pair records.
+            accepted = _pairs_by_sent(key, members)
+            if sum(map(len, accepted.values())) < len(members):
+                ambiguous += 1
 
-        # Rank by richness, tie-broken deterministically by id so output
-        # is stable across runs regardless of adapter fetch order.
-        ranked = sorted(members, key=lambda a: (-_richness(a), a.id))
-        preferred = ranked[0]
-        preferred_count = _richness(preferred)
+        for group_key, group in accepted.items():
+            # Rank by richness, tie-broken deterministically by id so output
+            # is stable across runs regardless of adapter fetch order.
+            ranked = sorted(group, key=lambda a: (-_richness(a), a.id))
+            preferred = ranked[0]
+            preferred_count = _richness(preferred)
 
-        groups.append(
-            DuplicateGroup(
-                key=key,
-                alert_ids=sorted(a.id for a in members),
-                preferred_id=preferred.id,
-                reason=(
-                    f"{preferred_count} of {len(_OPTIONAL_FIELDS)} "
-                    "optional fields populated"
-                ),
+            groups.append(
+                DuplicateGroup(
+                    key=group_key,
+                    alert_ids=sorted(a.id for a in group),
+                    preferred_id=preferred.id,
+                    reason=(
+                        f"{preferred_count} of {len(_OPTIONAL_FIELDS)} "
+                        "optional fields populated"
+                    ),
+                )
             )
-        )
 
     return groups, ambiguous
 
