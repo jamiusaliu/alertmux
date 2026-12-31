@@ -29,3 +29,10 @@ jobs:
       # on WMO or USGS uptime; run `pytest -m live` locally instead.
       - name: Test
         run: pytest -q
+
+      # The run above has no `mcp` package, which proves the core works
+      # without it (D14) but skips tests/test_mcp_server.py.
+      - name: Test the MCP server
+        run: |
+          pip install -e ".[dev,mcp]"
+          pytest -q tests/test_mcp_server.py
