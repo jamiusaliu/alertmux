@@ -21,13 +21,15 @@ DECISIONS.md for why. This module is only importable when it is installed.
 
 from __future__ import annotations
 
+from typing import Annotated
+
 from pydantic import BaseModel, Field
 
 from mcp.server.mcpserver import MCPServer
 
 from alertmux.adapters import default_adapters
 from alertmux.api import _collect_cached
-from alertmux.query import SourceStatus
+from alertmux.query import Severity, SourceStatus, select_alerts
 from alertmux.schema import DISCLAIMER, NormalisedAlert
 from alertmux.sources import HAZARD_KEYWORDS, build_sources_response
 
@@ -45,10 +47,12 @@ class ListAlertsResult(BaseModel):
     alerts: list[NormalisedAlert] = Field(default_factory=list)
     sources: list[SourceStatus] = Field(default_factory=list)
     partial: bool = False
-    # True when more alerts matched the filters than `limit` allowed
-    # through. Distinct from `partial`: this is honest truncation of a
-    # complete answer, not an incomplete fetch.
+    # True when more matching alerts follow this page; `next_cursor` then
+    # asks for them. Distinct from `partial`: this is honest truncation of
+    # a complete answer, not an incomplete fetch.
     truncated: bool = False
+    next_cursor: str | None = None
+    # Every match, on all pages.
     total_matched: int = 0
     returned: int = 0
     available_authorities: list[str] | None = None
@@ -109,13 +113,18 @@ def build_server() -> MCPServer:
     @server.tool(
         description=(
             "Current natural-hazard alerts, optionally filtered by "
-            "`authority` (the issuing authority id, e.g. 'ng-nimet') "
-            "and/or `severity` (a named CAP level, e.g. 'Severe' -- "
+            "`authority` (the issuing authority id, e.g. 'ng-nimet'), "
+            "`severity` (a named CAP level, e.g. 'Severe' -- "
             "only alerts whose source stated that level match; a null "
-            "severity is never treated as a match). `limit` caps how "
+            "severity is never treated as a match) and `event` (words "
+            "in the event name, in any letter case; event names are in "
+            "the authority's own language). `limit` caps how "
             "many alerts are returned (default 50); if more matched, "
-            "`truncated` is set on the response rather than silently "
-            "dropping the rest. `partial` reflects whether every "
+            "`truncated` is true, `total_matched` counts all of them, "
+            "and passing `next_cursor` as `cursor` with the same "
+            "filters returns the next page. Pages are ordered by alert "
+            "id, not by importance, so never report the first page as "
+            "the most serious or the only alerts. `partial` reflects whether every "
             "source answered this fetch -- if true, treat the alert "
             "list as possibly incomplete, not as 'no more alerts "
             "exist'. An unknown `authority` returns an empty list "
@@ -131,47 +140,23 @@ def build_server() -> MCPServer:
     )
     def list_alerts(
         authority: str | None = None,
-        severity: str | None = None,
-        limit: int = 50,
+        severity: Severity | None = None,
+        event: str | None = None,
+        limit: Annotated[int, Field(ge=1)] = 50,
+        cursor: str | None = None,
     ) -> ListAlertsResult:
         response = _collect_cached(default_adapters())
 
-        # Authority-only match set is what the unknown-authority guard
-        # inspects. Severity must not fold into that set: a known
-        # authority with no alerts at the requested severity is not
-        # an unknown authority (issue #26).
-        authority_matching = (
-            [a for a in response.alerts if a.provenance.authority == authority]
-            if authority
-            else []
+        selected = select_alerts(
+            response, authority=authority, severity=severity, event=event,
+            limit=limit, cursor=cursor,
         )
-        matching = authority_matching if authority else response.alerts
-        if severity:
-            matching = [a for a in matching if a.severity == severity]
-
-        available_authorities = None
-        available_authorities_partial = None
-        if authority and not authority_matching:
-            available_authorities = sorted(
-                {a.provenance.authority for a in response.alerts}
-            )
-            # Set alongside the list it qualifies, from the same `partial` the
-            # HTTP endpoint uses, so the two surfaces cannot drift apart again.
-            available_authorities_partial = response.partial
-
-        total_matched = len(matching)
-        returned_alerts = matching[:limit] if limit is not None else matching
-        truncated = len(returned_alerts) < total_matched
-
         return ListAlertsResult(
-            alerts=returned_alerts,
+            **selected._asdict(),
             sources=response.sources,
             partial=response.partial,
-            truncated=truncated,
-            total_matched=total_matched,
-            returned=len(returned_alerts),
-            available_authorities=available_authorities,
-            available_authorities_partial=available_authorities_partial,
+            truncated=selected.next_cursor is not None,
+            returned=len(selected.alerts),
         )
 
     @server.tool(

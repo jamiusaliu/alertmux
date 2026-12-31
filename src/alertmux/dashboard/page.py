@@ -83,6 +83,7 @@ _PAGE_TEMPLATE = """<!doctype html>
     background: #0f1219; border: 1px solid var(--border); color: var(--text);
     padding: 0.3rem 0.5rem; border-radius: 4px; font-size: 0.8rem; margin-right: 0.4rem;
   }}
+  .pages {{ margin: 0.5rem 0; }}
   .no-data {{ color: var(--muted); font-style: italic; }}
   .small {{ font-size: 0.75rem; color: var(--muted); overflow-wrap: anywhere; }}
 </style>
@@ -113,13 +114,17 @@ _PAGE_TEMPLATE = """<!doctype html>
 
     <div class="panel" id="panel-alerts" style="grid-column: 1 / -1;">
       <h2>3. Live alerts</h2>
-      <div class="filters">
-        <input id="f-authority" placeholder="authority" />
-        <input id="f-severity" placeholder="severity" />
-        <input id="f-event" placeholder="event contains" />
+      <form class="filters">
+        <input id="f-authority" placeholder="authority" aria-label="Authority" />
+        <select id="f-severity" aria-label="Severity"><option value="">any severity</option><option>Extreme</option><option>Severe</option><option>Moderate</option><option>Minor</option><option>Unknown</option></select>
+        <input id="f-event" placeholder="event contains" aria-label="Event contains" />
         <button id="f-apply">Filter</button>
+      </form>
+      <div class="pages">
+        <button id="p-prev" disabled>Previous</button>
+        <button id="p-next" disabled>Next</button>
+        <span class="small" id="alerts-count" role="status">Loading...</span>
       </div>
-      <div class="small" id="alerts-count" role="status"></div>
       <div class="scroll" role="region" tabindex="0" aria-label="Live alerts"><table id="alerts-table"><thead>
         <tr><th>Event</th><th>Authority</th><th>Severity</th><th>Source</th><th>Area</th><th>Expires</th></tr>
       </thead><tbody></tbody></table></div>
@@ -276,17 +281,45 @@ async function loadSummary() {{
   }}
 }}
 
+const PAGE_SIZE = 50;
+let filters = {{}};   // the filters in use, not what is being typed
+let cursors = [''];  // one per page opened so far; the last one is shown
+let request = 0;
+
+function readFilters() {{
+  const chosen = {{}};
+  ['authority', 'severity', 'event'].forEach(function(name) {{
+    const value = document.getElementById('f-' + name).value.trim();
+    if (value) chosen[name] = value;
+  }});
+  return chosen;
+}}
+
 async function loadAlerts() {{
-  const authority = document.getElementById('f-authority').value.trim();
-  const severity = document.getElementById('f-severity').value.trim();
-  const event = document.getElementById('f-event').value.trim();
-  const params = new URLSearchParams();
-  if (authority) params.set('authority', authority);
-  if (severity) params.set('severity', severity);
-  if (event) params.set('event', event);
-  const res = await fetch('/api/alerts?' + params.toString());
-  const data = await res.json();
+  const mine = ++request;
+  const prev = document.getElementById('p-prev');
+  const next = document.getElementById('p-next');
+  const count = document.getElementById('alerts-count');
   const body = document.querySelector('#alerts-table tbody');
+  prev.disabled = next.disabled = true;
+  count.textContent = 'Loading...';
+  const params = new URLSearchParams(filters);
+  params.set('limit', PAGE_SIZE);
+  params.set('cursor', cursors[cursors.length - 1]);
+  let data;
+  try {{
+    const res = await fetch('/api/alerts?' + params.toString());
+    if (!res.ok) throw new Error('status ' + res.status);
+    data = await res.json();
+  }} catch (err) {{
+    if (mine !== request) return;
+    // Old rows under new filters would read as an answer.
+    body.innerHTML = '';
+    count.textContent = 'The alerts could not be loaded (' + err.message + '). This does not mean that there are none.';
+    prev.disabled = cursors.length === 1;
+    return;
+  }}
+  if (mine !== request) return;  // a newer request has replaced this one
   body.innerHTML = '';
   data.alerts.forEach(function(a) {{
     const tr = document.createElement('tr');
@@ -300,10 +333,30 @@ async function loadAlerts() {{
     );
     body.appendChild(tr);
   }});
-  document.getElementById('alerts-count').textContent = data.count + ' alert(s) shown' + (data.partial ? ' (fetch was partial)' : '');
+  body.closest('.scroll').scrollTop = 0;
+  let text = 'Page ' + cursors.length + ': ' + data.alerts.length + ' of ' + data.count + ' alert(s)';
+  if (data.available_authorities) text += '. No authority with this id is in this fetch';
+  if (data.partial) text += ' (fetch was partial)';
+  count.textContent = text;
+  prev.disabled = cursors.length === 1;
+  next.disabled = !data.next_cursor;
+  next.dataset.cursor = data.next_cursor || '';
 }}
 
-document.getElementById('f-apply').addEventListener('click', loadAlerts);
+document.querySelector('.filters').addEventListener('submit', function(e) {{
+  e.preventDefault();
+  filters = readFilters();
+  cursors = [''];
+  loadAlerts();
+}});
+document.getElementById('p-next').addEventListener('click', function() {{
+  cursors.push(this.dataset.cursor);
+  loadAlerts();
+}});
+document.getElementById('p-prev').addEventListener('click', function() {{
+  cursors.pop();
+  loadAlerts();
+}});
 
 loadSummary();
 loadAlerts();

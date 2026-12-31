@@ -30,7 +30,14 @@ pip install -e ".[dev]"
 uvicorn alertmux.api:app --reload
 ```
 
-- `GET /alerts` — all current alerts. Optional `?authority=ng-nimet`.
+- `GET /alerts` — all current alerts. Optional filters: `?authority=ng-nimet`,
+  `?severity=Severe` (one of Extreme, Severe, Moderate, Minor, Unknown; an
+  alert whose source stated no severity never matches) and `?event=flood`
+  (words in the event name, in any letter case). Add `?limit=50` to get the
+  answer in pages: pass `next_cursor` as `?cursor=` with the same filters
+  until it is `null`. `total_matched` counts the matches on all pages, and
+  `partial` can change from one page to the next, so check it on each. See
+  `docs/DECISIONS.md` D29.
 - `GET /alerts/{alert_id}/detail` — one alert's raw CAP file, merged in. SWIC's
   list view (what `/alerts` serves) structurally omits `headline`,
   `description`, `instruction`, `onset` and `expires` — `expires` matters
@@ -118,7 +125,8 @@ Add it to a client's MCP config (e.g. Claude Desktop's
 Four tools are exposed — `list_alerts`, `list_sources`,
 `get_hazard_coverage`, and `find_duplicates` — all reading through the same
 cached fetch path the HTTP API uses, so an MCP client never hammers WMO
-independently of anyone else querying alertmux. Every tool response carries
+independently of anyone else querying alertmux. `list_alerts` takes
+the same filters and pages as `GET /alerts`. Every tool response carries
 the relay disclaimer and the `partial`/`truncated` flags from the query
 layer, so a model relaying the answer can say plainly when data is missing
 or incomplete rather than reporting it as a clean "no alerts."
@@ -299,8 +307,8 @@ polls, in the spec's priority order:
    directly. Families with zero contributing sources are named
    explicitly (`uncovered_hazards`), because an authority count alone
    reads as healthy while whole hazard families have no source at all.
-3. **Live alerts**, filterable by authority, severity, and event
-   substring.
+3. **Live alerts**, 50 to a page, filterable by authority, severity,
+   and event substring.
 4. **Volume over time per source** — a source going quiet usually means
    it broke, not that the weather improved. Backed by a new append-only
    JSONL recorder (`dashboard/volume.py`), one snapshot per refresh.

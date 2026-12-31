@@ -15,8 +15,9 @@ WMO, USGS, or any other upstream per request.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from typing import Annotated
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, Query
 from fastapi.responses import HTMLResponse, JSONResponse
 
 from alertmux.adapters import default_adapters
@@ -24,7 +25,7 @@ from alertmux.dashboard.collector import DashboardCollector
 from alertmux.dashboard.page import render_page
 from alertmux.dashboard.volume import DEFAULT_VOLUME_PATH, VolumeRecorder
 from alertmux.notify.runlog import DEFAULT_RUN_LOG_PATH, RunLogStore
-from alertmux.query import AlertsResponse
+from alertmux.query import AlertsResponse, Severity, select_alerts
 from alertmux.registry import RegisterUnavailable, get_register
 from alertmux.schema import DISCLAIMER
 from alertmux.sources import HAZARD_KEYWORDS, build_sources_response, classify_hazard
@@ -177,24 +178,21 @@ def api_summary(
 @app.get("/api/alerts")
 def api_alerts(
     authority: str | None = None,
-    severity: str | None = None,
+    severity: Severity | None = None,
     event: str | None = None,
+    limit: Annotated[int | None, Query(ge=1)] = None,
+    cursor: str | None = None,
     adapters=Depends(get_adapters),
     collector: DashboardCollector = Depends(get_collector),
 ) -> JSONResponse:
-    """Live alerts for the dashboard's demo panel, filterable by
-    authority, severity and event substring. Read-only: filters a copy,
-    never mutates the shared cached response."""
+    """Live alerts for the dashboard's demo panel, with the filters and
+    pages of `GET /alerts`. Read-only: never mutates the shared cached
+    response. `count` is every match, on all pages."""
     response = collector.collect(adapters)
-    alerts = list(response.alerts)
-
-    if authority:
-        alerts = [a for a in alerts if a.provenance.authority == authority]
-    if severity:
-        alerts = [a for a in alerts if (a.severity or "") == severity]
-    if event:
-        needle = event.casefold()
-        alerts = [a for a in alerts if needle in (a.event or "").casefold()]
+    selected = select_alerts(
+        response, authority=authority, severity=severity, event=event,
+        limit=limit, cursor=cursor,
+    )
 
     payload = [
         {
@@ -209,12 +207,15 @@ def api_alerts(
             "expires": a.expires.isoformat() if a.expires else None,
             "hazard_family": classify_hazard(a.event),
         }
-        for a in alerts
+        for a in selected.alerts
     ]
     return JSONResponse(
         content={
             "alerts": payload,
-            "count": len(payload),
+            "count": selected.total_matched,
+            "next_cursor": selected.next_cursor,
+            "available_authorities": selected.available_authorities,
+            "available_authorities_partial": selected.available_authorities_partial,
             "partial": response.partial,
             "disclaimer": DISCLAIMER,
         }
