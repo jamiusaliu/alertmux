@@ -30,7 +30,7 @@ pip install -e ".[dev]"
 uvicorn alertmux.api:app --reload
 ```
 
-- `GET /alerts` — all current alerts. Optional filters: `?authority=ng-nimet`,
+- `GET /alerts`: all current alerts. Optional filters: `?authority=ng-nimet`,
   `?severity=Severe` (one of Extreme, Severe, Moderate, Minor, Unknown; an
   alert whose source stated no severity never matches) and `?event=flood`
   (words in the event name, in any letter case). Add `?limit=50` to get the
