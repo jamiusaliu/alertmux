@@ -4,6 +4,7 @@ result, no network. Mirrors tests/test_sources.py's FakeAdapter pattern.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from unittest.mock import patch
 
@@ -12,6 +13,7 @@ from fastapi.testclient import TestClient
 from alertmux.adapters.base import FetchResult
 from alertmux.dashboard.app import app, clear_state, get_adapters, get_collector, get_run_log
 from alertmux.dashboard.collector import DashboardCollector
+from alertmux.dashboard.page import render_page
 from alertmux.notify.runlog import RunLogStore
 from alertmux.schema import DISCLAIMER, NormalisedAlert, Provenance
 
@@ -90,6 +92,15 @@ def test_index_page_contains_disclaimer_and_heuristic_caveat():
     assert resp.status_code == 200
     assert DISCLAIMER in resp.text
     assert "heuristic" in resp.text.lower()
+
+
+def test_every_table_scrolls_inside_its_panel():
+    """Thousands of alerts must not push the later panels out of reach."""
+    page = render_page()
+    boxed = re.findall(r'<div class="scroll"[^>]*><table id="([a-z]+)-table">', page)
+    assert boxed == re.findall(r'<table id="([a-z]+)-table">', page)
+    assert boxed == ["sources", "coverage", "alerts", "notify"]
+    assert re.search(r"\.scroll \{[^}]*overflow: auto;[^}]*max-height:", page)
 
 
 def test_summary_complete_fetch_is_not_partial(tmp_path):
