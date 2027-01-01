@@ -60,16 +60,21 @@ _PAGE_TEMPLATE = """<!doctype html>
     font-weight: 600;
   }}
   #partial-banner.show, #run-banner.show {{ display: block; }}
-  .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 1rem; }}
+  .grid {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 1rem; }}
   .panel {{
     background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
-    padding: 1rem; min-height: 120px;
+    padding: 1rem; min-height: 120px; min-width: 0;
   }}
   .panel h2 {{ font-size: 1rem; margin: 0 0 0.6rem 0; }}
   .caveat {{ color: var(--muted); font-size: 0.75rem; margin-bottom: 0.5rem; }}
   table {{ width: 100%; border-collapse: collapse; font-size: 0.82rem; }}
   th, td {{ text-align: left; padding: 0.3rem 0.4rem; border-bottom: 1px solid var(--border); }}
   th {{ color: var(--muted); font-weight: 500; }}
+  /* A table wider or longer than its panel scrolls inside it. */
+  .scroll {{ overflow: auto; max-height: 28rem; }}
+  .scroll:focus-visible {{ outline: 2px solid var(--accent); outline-offset: 2px; }}
+  .scroll th {{ position: sticky; top: 0; background: var(--panel); }}
+  .time span {{ white-space: nowrap; }}
   .pill {{ display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.72rem; }}
   .pill.ok {{ background: rgba(47,191,113,0.15); color: var(--ok); }}
   .pill.bad {{ background: rgba(229,72,77,0.15); color: var(--bad); }}
@@ -79,7 +84,7 @@ _PAGE_TEMPLATE = """<!doctype html>
     padding: 0.3rem 0.5rem; border-radius: 4px; font-size: 0.8rem; margin-right: 0.4rem;
   }}
   .no-data {{ color: var(--muted); font-style: italic; }}
-  .small {{ font-size: 0.75rem; color: var(--muted); }}
+  .small {{ font-size: 0.75rem; color: var(--muted); overflow-wrap: anywhere; }}
 </style>
 </head>
 <body>
@@ -92,17 +97,17 @@ _PAGE_TEMPLATE = """<!doctype html>
   <div class="grid">
     <div class="panel" id="panel-sources">
       <h2>1. Source health</h2>
-      <table id="sources-table"><thead>
+      <div class="scroll" role="region" tabindex="0" aria-label="Source health"><table id="sources-table"><thead>
         <tr><th>Source</th><th>Status</th><th>Latency</th><th>Alerts</th><th>Consecutive failures</th><th>Last OK</th></tr>
-      </thead><tbody></tbody></table>
+      </thead><tbody></tbody></table></div>
     </div>
 
     <div class="panel" id="panel-coverage">
       <h2>2. Coverage by hazard family</h2>
       <div class="caveat" id="heuristic-caveat">{heuristic_caveat}</div>
-      <table id="coverage-table"><thead>
+      <div class="scroll" role="region" tabindex="0" aria-label="Coverage by hazard family"><table id="coverage-table"><thead>
         <tr><th>Hazard family</th><th>Sources</th></tr>
-      </thead><tbody></tbody></table>
+      </thead><tbody></tbody></table></div>
       <div class="small" id="uncovered-note"></div>
     </div>
 
@@ -114,10 +119,10 @@ _PAGE_TEMPLATE = """<!doctype html>
         <input id="f-event" placeholder="event contains" />
         <button id="f-apply">Filter</button>
       </div>
-      <table id="alerts-table"><thead>
+      <div class="small" id="alerts-count" role="status"></div>
+      <div class="scroll" role="region" tabindex="0" aria-label="Live alerts"><table id="alerts-table"><thead>
         <tr><th>Event</th><th>Authority</th><th>Severity</th><th>Source</th><th>Area</th><th>Expires</th></tr>
-      </thead><tbody></tbody></table>
-      <div class="small" id="alerts-count"></div>
+      </thead><tbody></tbody></table></div>
     </div>
 
     <div class="panel" id="panel-volume">
@@ -127,9 +132,9 @@ _PAGE_TEMPLATE = """<!doctype html>
 
     <div class="panel" id="panel-notifications">
       <h2>5. Notification log</h2>
-      <table id="notify-table"><thead>
+      <div class="scroll" role="region" tabindex="0" aria-label="Notification log"><table id="notify-table"><thead>
         <tr><th>Time</th><th>Result</th><th>Sent</th><th>Suppressed</th><th>Failures</th></tr>
-      </thead><tbody></tbody></table>
+      </thead><tbody></tbody></table></div>
       <div class="small" id="notify-empty"></div>
     </div>
 
@@ -145,6 +150,19 @@ function el(tag, cls, text) {{
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+}}
+
+// Whole seconds in UTC. A narrow column breaks between the date and the
+// time only. The full original value stays in the tooltip.
+function timeCell(value, missing) {{
+  const at = new Date(value || NaN);
+  const known = !isNaN(at);
+  if (!known) return el('td', null, value || missing);
+  const td = el('td', 'time');
+  const [date, time] = at.toISOString().split('T');
+  td.append(el('span', null, date), ' ', el('span', null, time.slice(0, 8) + ' UTC'));
+  td.title = value;
+  return td;
 }}
 
 function fmtBool(ok) {{
@@ -172,7 +190,7 @@ async function loadSummary() {{
     const tdAlerts = el('td', null, String(s.alert_count));
     const tdFail = el('td', null, String(s.consecutive_failures));
     if (s.consecutive_failures > 0) tdFail.classList.add('uncovered');
-    const tdLastOk = el('td', null, s.last_ok_at || 'never');
+    const tdLastOk = timeCell(s.last_ok_at, 'never');
     tr.append(tdName, tdStatus, tdLatency, tdAlerts, tdFail, tdLastOk);
     sBody.appendChild(tr);
   }});
@@ -210,14 +228,20 @@ async function loadSummary() {{
     data.volume_history.slice(-20).forEach(function(snap) {{
       const tr = document.createElement('tr');
       tr.append(
-        el('td', null, snap.timestamp),
+        timeCell(snap.timestamp, ''),
         el('td', null, String(snap.total_alerts)),
         el('td', null, snap.partial ? 'yes' : 'no')
       );
       tbody.appendChild(tr);
     }});
     table.appendChild(tbody);
-    volumeContent.appendChild(table);
+    const box = el('div', 'scroll');
+    box.style.maxHeight = 'none';  // 20 rows at most, and rebuilt on every poll
+    box.tabIndex = 0;
+    box.setAttribute('role', 'region');
+    box.setAttribute('aria-label', 'Volume over time');
+    box.appendChild(table);
+    volumeContent.appendChild(box);
   }}
 
   const nBody = document.querySelector('#notify-table tbody');
@@ -229,7 +253,7 @@ async function loadSummary() {{
     document.getElementById('notify-empty').textContent = '';
     runs.slice().reverse().forEach(function(run) {{
       const tr = document.createElement('tr');
-      const tdTime = el('td', null, run.timestamp);
+      const tdTime = timeCell(run.timestamp, '');
       const tdResult = el('td'); tdResult.appendChild(fmtBool(run.ok));
       const sentTotal = Object.values(run.matched_by_rule || {{}}).reduce(function(a, b) {{ return a + b; }}, 0);
       const tdSent = el('td', null, String(run.sent_count));
@@ -272,7 +296,7 @@ async function loadAlerts() {{
       el('td', null, a.severity || 'unmapped'),
       el('td', null, a.source_id || ''),
       el('td', null, a.area_description || ''),
-      el('td', null, a.expires || '')
+      timeCell(a.expires, '')
     );
     body.appendChild(tr);
   }});
