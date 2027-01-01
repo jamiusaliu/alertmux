@@ -238,6 +238,39 @@ def test_list_alerts_limit_truncation_is_flagged(monkeypatch):
     assert body_full["truncated"] is False
 
 
+def test_list_alerts_pages_and_filters_by_event(monkeypatch):
+    from alertmux import mcp_server
+
+    alerts = [
+        _alert().model_copy(update={"id": f"wmo-swic:{i}", "event": e})
+        for i, e in enumerate(["Flood", "Heat", "FLOOD WATCH", "Flash flood"])
+    ]
+    _patch_adapters(monkeypatch, mcp_server, [FakeAdapter("wmo-swic", alerts=alerts)])
+    server = mcp_server.build_server()
+
+    first = _call(server, "list_alerts", {"event": "flood", "limit": 2})
+    assert [a["id"] for a in first["alerts"]] == ["wmo-swic:0", "wmo-swic:2"]
+    assert (first["total_matched"], first["truncated"]) == (3, True)
+    last = _call(
+        server, "list_alerts",
+        {"event": "flood", "limit": 2, "cursor": first["next_cursor"]},
+    )
+    assert [a["id"] for a in last["alerts"]] == ["wmo-swic:3"]
+    # One of three is returned, but nothing follows it.
+    assert (last["total_matched"], last["truncated"], last["next_cursor"]) == (3, False, None)
+
+
+def test_the_schema_names_the_severity_levels_and_the_smallest_limit():
+    from alertmux import mcp_server
+
+    tools = {t.name: t for t in _run(mcp_server.build_server().list_tools())}
+    fields = tools["list_alerts"].input_schema["properties"]
+    assert fields["severity"]["anyOf"][0]["enum"] == [
+        "Extreme", "Severe", "Moderate", "Minor", "Unknown",
+    ]
+    assert fields["limit"]["minimum"] == 1
+
+
 def test_every_tool_response_contains_disclaimer(monkeypatch):
     from alertmux import mcp_server
 

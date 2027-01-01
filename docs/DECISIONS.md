@@ -1198,6 +1198,28 @@ up to 45 minutes off.
 `<sent>` in its own CAP file, ideally for an area on the half hour offset. For the
 whole table: evidence that WMO writes half hour offsets correctly.
 
+## D29 - Pages continue after an alert id, not from a page number
+
+**Decision.** `/alerts`, `list_alerts` and the dashboard filter and page through one
+function, `query.select_alerts`. Pages are ordered by alert id, and the cursor is the
+last id of the page before. `severity` accepts only the five CAP levels.
+
+**Why.** The list is fetched again about once a minute. If an alert on page 1 expires
+before page 2 is requested, a page number moves every later alert up by one, and the
+first alert of page 2 is never shown to anyone. In this domain a silent omission is the
+worst error. An id keeps its place whatever happens around it, even if that alert itself
+is gone.
+
+**What it does not do.** An alert that is published during the paging, with an id before
+the cursor, is not on the later pages. It is in the next listing. The order carries no
+importance, because about one alert in eleven has no stated severity, tsunami bulletins
+and earthquakes among them, and any ranking would have to guess where they belong (D1).
+
+**Why a wrong severity is an error.** `severity=severe` used to match nothing and
+returned an empty list, which reads as a quiet day.
+
+**Guarded by** `tests/test_paging.py`, which changes the list between pages.
+
 ## Things we got wrong, kept here on purpose
 
 Recorded because the failure *modes* recur, and because a project that only documents

@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import threading
 import time
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 
 from alertmux.adapters import default_adapters
 from alertmux.adapters.swic import CapDetailError, enrich_with_detail
-from alertmux.query import AlertsResponse, collect
+from alertmux.query import AlertsResponse, Severity, collect, select_alerts
 from alertmux.registry import (
     AuthoritiesResponse,
     RegisterUnavailable,
@@ -149,13 +150,26 @@ def get_adapters():
 
 @app.get("/alerts")
 def alerts(
-    authority: str | None = None, adapters=Depends(get_adapters)
+    authority: str | None = None,
+    severity: Severity | None = None,
+    event: str | None = None,
+    limit: Annotated[int | None, Query(ge=1)] = None,
+    cursor: str | None = None,
+    adapters=Depends(get_adapters),
 ) -> AlertsResponse:
-    """All alerts currently in force, optionally filtered by authority.
+    """All alerts currently in force, optionally filtered and in pages.
 
-    Note: `sources[].alert_count` describes the whole fetch, not the
-    filtered list. With `?authority=` applied it will not equal
-    `len(alerts)` — source health is about the fetch, not the filter.
+    `authority` and `severity` match exactly, and `event` finds words in
+    the event name in any letter case. An alert whose source stated no
+    severity never matches `?severity=`.
+
+    Without `limit` every match is returned. With it, `next_cursor` is the
+    `cursor` of the next page, and null on the last one. The list can
+    change between two pages, so check `partial` on each of them.
+
+    Note: `sources`, `partial` and `duplicate_groups` describe the whole
+    fetch, not the filtered list or the page (D6). `total_matched` counts
+    the matches on all pages.
 
     An unknown `?authority=` reports `available_authorities` (D7) and, in
     the same response, `available_authorities_partial`: `true` means that
@@ -165,27 +179,11 @@ def alerts(
     proof an authority is invalid.
     """
     response = _collect_cached(adapters)
-    if authority:
-        matching = [
-            a for a in response.alerts if a.provenance.authority == authority
-        ]
-        if not matching:
-            # An unknown authority and a quiet day both return zero
-            # alerts. In this domain that ambiguity is a dangerous false
-            # negative, so name the authorities this fetch actually saw.
-            response.available_authorities = sorted(
-                {a.provenance.authority for a in response.alerts}
-            )
-            # D7, extended: the list above is built only from alerts this
-            # fetch actually returned. If the fetch was partial (a source
-            # was down, truncated, or quarantined records), a perfectly
-            # valid authority whose source failed is silently missing
-            # from it -- indistinguishable, without this flag, from an
-            # authority that does not exist. Never let a short list read
-            # as authoritative.
-            response.available_authorities_partial = response.partial
-        response.alerts = matching
-    return response
+    selected = select_alerts(
+        response, authority=authority, severity=severity, event=event,
+        limit=limit, cursor=cursor,
+    )
+    return response.model_copy(update=selected._asdict())
 
 
 @app.get("/alerts/{alert_id:path}/detail")
